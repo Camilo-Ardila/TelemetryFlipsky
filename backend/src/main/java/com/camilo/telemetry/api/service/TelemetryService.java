@@ -31,7 +31,8 @@ public class TelemetryService {
             "deliveredCurrentA",
             "powerW",
             "electricalRpm",
-            "speedKmh"
+            "speedKmh",
+            "mosfetTempC"
     );
 
     private final RaceRepository raceRepository;
@@ -119,7 +120,8 @@ public class TelemetryService {
                 .append("deliveredCurrentA", toDouble(payload.get("ci"), "ci"))
                 .append("powerW", toDouble(payload.get("p"), "p"))
                 .append("electricalRpm", toDouble(payload.get("rpm"), "rpm"))
-                .append("speedKmh", toDouble(payload.get("kmh"), "kmh"));
+                .append("speedKmh", toDouble(payload.get("kmh"), "kmh"))
+                .append("mosfetTempC", toDouble(payload.get("tf"), "tf"));
 
         Document document = new Document()
                 .append("raceId", race.getId())
@@ -231,7 +233,7 @@ public class TelemetryService {
         List<Document> samples = mongoTemplate.find(query, Document.class, race.getTelemetryCollection());
 
         StringBuilder csv = new StringBuilder();
-        csv.append("raceId,raceCode,seq,receivedAt,deviceMs,batteryVoltageV,deliveredCurrentA,powerW,electricalRpm,speedKmh,ok");
+        csv.append("raceId,raceCode,seq,receivedAt,deviceMs,batteryVoltageV,deliveredCurrentA,powerW,electricalRpm,speedKmh,mosfetTempC,ok");
         csv.append('\n');
 
         for (Document sample : samples) {
@@ -248,6 +250,7 @@ public class TelemetryService {
                     .append(csvValue(metricValue(metrics, "powerW"))).append(',')
                     .append(csvValue(metricValue(metrics, "electricalRpm"))).append(',')
                     .append(csvValue(metricValue(metrics, "speedKmh"))).append(',')
+                    .append(csvValue(metricValue(metrics, "mosfetTempC"))).append(',')
                     .append(csvValue(quality == null ? null : quality.get("ok")))
                     .append('\n');
         }
@@ -262,7 +265,8 @@ public class TelemetryService {
                 "deliveredCurrentA", now,
                 "powerW", now,
                 "electricalRpm", now,
-                "speedKmh", now
+                "speedKmh", now,
+                "mosfetTempC", now
         )));
     }
 
@@ -298,7 +302,7 @@ public class TelemetryService {
             throw new IllegalArgumentException("Invalid payload type, expected t=vesc");
         }
 
-        List<String> requiredKeys = List.of("q", "ms", "ok", "rpm", "kmh", "v", "ci", "p");
+        List<String> requiredKeys = List.of("q", "ms", "ok", "rpm", "kmh", "v", "ci", "p", "tf");
         for (String key : requiredKeys) {
             if (!payload.containsKey(key)) {
                 throw new IllegalArgumentException("Missing payload field: " + key);

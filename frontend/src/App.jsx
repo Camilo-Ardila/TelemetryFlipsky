@@ -5,10 +5,12 @@ const apiBase = import.meta.env.VITE_API_BASE_URL || '';
 const wsUrl = import.meta.env.VITE_WS_URL || `${window.location.protocol === 'https:' ? 'wss' : 'ws'}://${window.location.host}/ws`;
 
 const trackedMetrics = [
+  { key: 'batteryVoltageV', label: 'Voltaje Bateria', unit: 'V', decimals: 2 },
   { key: 'deliveredCurrentA', label: 'Corriente', unit: 'A', decimals: 2 },
   { key: 'powerW', label: 'Potencia', unit: 'W', decimals: 2 },
-  { key: 'electricalRpm', label: 'RPM Eléctricas', unit: 'rpm', decimals: 0 },
-  { key: 'speedKmh', label: 'Velocidad', unit: 'km/h', decimals: 2 }
+  { key: 'electricalRpm', label: 'RPM Electricas', unit: 'rpm', decimals: 0 },
+  { key: 'speedKmh', label: 'Velocidad', unit: 'km/h', decimals: 2 },
+  { key: 'mosfetTempC', label: 'Temp. MOSFET', unit: 'C', decimals: 1 }
 ];
 
 function buildEmptyAggregate() {
@@ -21,6 +23,20 @@ function buildEmptyAggregate() {
 function buildEmptyStats() {
   return trackedMetrics.reduce((acc, metric) => {
     acc[metric.key] = { max: null, average: null };
+    return acc;
+  }, {});
+}
+
+function buildEmptyMetricState() {
+  return trackedMetrics.reduce((acc, metric) => {
+    acc[metric.key] = null;
+    return acc;
+  }, {});
+}
+
+function buildEmptyHistory() {
+  return trackedMetrics.reduce((acc, metric) => {
+    acc[metric.key] = [];
     return acc;
   }, {});
 }
@@ -45,16 +61,61 @@ function formatTimestamp(value) {
   return parsed.toLocaleString();
 }
 
-function MetricCard({ title, value, unit, timestamp }) {
+function MetricCard({ metric, value, timestamp, onOpen }) {
   return (
-    <article className="metric-card">
-      <h3>{title}</h3>
+    <button type="button" className="metric-card" onClick={onOpen}>
+      <h3>{metric.label}</h3>
       <p>
-        <span>{value}</span>
-        <small>{unit}</small>
+        <span>{formatMetric(value, metric.decimals)}</span>
+        <small>{metric.unit}</small>
       </p>
       <time>{formatTimestamp(timestamp)}</time>
-    </article>
+    </button>
+  );
+}
+
+function MetricGraphModal({ metric, samples, stats, onClose }) {
+  if (!metric) {
+    return null;
+  }
+
+  const values = samples.map((sample) => sample.value);
+  const min = values.length > 0 ? Math.min(...values) : 0;
+  const max = values.length > 0 ? Math.max(...values) : 0;
+  const span = max - min || 1;
+  const points = samples.map((sample, index) => {
+    const x = samples.length <= 1 ? 0 : (index / (samples.length - 1)) * 100;
+    const y = 100 - ((sample.value - min) / span) * 100;
+    return `${x.toFixed(2)},${y.toFixed(2)}`;
+  }).join(' ');
+  const lastSample = samples[samples.length - 1];
+
+  return (
+    <div className="modal-backdrop" onClick={onClose}>
+      <section className="modal metric-modal" onClick={(event) => event.stopPropagation()}>
+        <header className="modal-head">
+          <h2>{metric.label}</h2>
+          <button type="button" className="ghost-btn" onClick={onClose}>Cerrar</button>
+        </header>
+
+        <div className="modal-meta metric-modal-meta">
+          <p>Actual: {formatMetric(lastSample?.value, metric.decimals)} {metric.unit}</p>
+          <p>Maximo: {formatMetric(stats?.max, metric.decimals)} {metric.unit}</p>
+          <p>Promedio: {formatMetric(stats?.average, metric.decimals)} {metric.unit}</p>
+          <p>Muestras: {samples.length}</p>
+        </div>
+
+        <div className="chart-panel">
+          {samples.length > 1 ? (
+            <svg className="metric-chart" viewBox="0 0 100 100" preserveAspectRatio="none" role="img" aria-label={`Grafica de ${metric.label}`}>
+              <polyline points={points} />
+            </svg>
+          ) : (
+            <div className="empty-chart">Esperando mas muestras</div>
+          )}
+        </div>
+      </section>
+    </div>
   );
 }
 
@@ -126,14 +187,14 @@ export default function App() {
   const [summaryRace, setSummaryRace] = useState(null);
   const [summaryLoading, setSummaryLoading] = useState(false);
   const [summaryData, setSummaryData] = useState(null);
+  const [selectedMetricKey, setSelectedMetricKey] = useState(null);
+  const [metricHistory, setMetricHistory] = useState(buildEmptyHistory);
   const aggregateRef = useRef(buildEmptyAggregate());
-  const [metrics, setMetrics] = useState({
-    batteryVoltageV: null,
-    deliveredCurrentA: null,
-    powerW: null,
-    electricalRpm: null,
-    speedKmh: null
-  });
+  const lastSeqRef = useRef(null);
+  const [metrics, setMetrics] = useState(buildEmptyMetricState);
+
+  const selectedMetric = trackedMetrics.find((metric) => metric.key === selectedMetricKey) || null;
+  const connectionLabel = useMemo(() => (connected ? 'Conectado' : 'Desconectado'), [connected]);
 
   async function loadRaces() {
     try {
@@ -145,22 +206,32 @@ export default function App() {
     }
   }
 
+  function refreshStats() {
+    setStats(
+      trackedMetrics.reduce((acc, metric) => {
+        const bucket = aggregateRef.current[metric.key];
+        acc[metric.key] = {
+          max: bucket.max,
+          average: bucket.count > 0 ? bucket.sum / bucket.count : null
+        };
+        return acc;
+      }, {})
+    );
+  }
+
   function resetStats() {
     aggregateRef.current = buildEmptyAggregate();
     setStats(buildEmptyStats());
+    setMetricHistory(buildEmptyHistory());
   }
 
   function resetLiveState() {
     setConnected(false);
     setLastPacketAt(null);
     setMetricTimestamps({});
-    setMetrics({
-      batteryVoltageV: null,
-      deliveredCurrentA: null,
-      powerW: null,
-      electricalRpm: null,
-      speedKmh: null
-    });
+    lastSeqRef.current = null;
+    setMetrics(buildEmptyMetricState());
+    setSelectedMetricKey(null);
     resetStats();
   }
 
@@ -183,24 +254,58 @@ export default function App() {
     });
   }
 
-  useEffect(() => {
-    const intervalId = window.setInterval(() => {
-      setStats(
-        trackedMetrics.reduce((acc, metric) => {
-          const bucket = aggregateRef.current[metric.key];
-          const average = bucket.count > 0 ? bucket.sum / bucket.count : null;
-          acc[metric.key] = {
-            max: bucket.max,
-            average
-          };
-          return acc;
-        }, {})
-      );
-    }, 10000);
+  function registerHistory(incoming, timestamp) {
+    setMetricHistory((current) => {
+      const next = { ...current };
+      trackedMetrics.forEach((metric) => {
+        const rawValue = incoming?.[metric.key];
+        if (rawValue === null || rawValue === undefined) {
+          return;
+        }
+        const value = Number(rawValue);
+        if (Number.isNaN(value)) {
+          return;
+        }
+        next[metric.key] = [...(current[metric.key] || []), { value, timestamp }].slice(-240);
+      });
+      return next;
+    });
+  }
 
-    return () => {
-      window.clearInterval(intervalId);
-    };
+  function applyTelemetrySample(payload) {
+    const incoming = payload?.metrics || {};
+    const timestamps = payload?.metricTimestamps || {};
+    const seqValue = payload?.seq ?? payload?.q ?? null;
+
+    if (seqValue !== null && seqValue !== undefined && lastSeqRef.current === seqValue) {
+      return;
+    }
+
+    if (seqValue !== null && seqValue !== undefined) {
+      lastSeqRef.current = seqValue;
+    }
+
+    const sampleTimestamp = payload?.receivedAt || new Date().toISOString();
+
+    setMetrics(trackedMetrics.reduce((acc, metric) => {
+      acc[metric.key] = incoming[metric.key];
+      return acc;
+    }, {}));
+    setMetricTimestamps(trackedMetrics.reduce((acc, metric) => {
+      acc[metric.key] = timestamps[metric.key] || sampleTimestamp;
+      return acc;
+    }, {}));
+
+    registerSample(incoming);
+    registerHistory(incoming, sampleTimestamp);
+    refreshStats();
+    setLastPacketAt(sampleTimestamp);
+    setConnected(true);
+  }
+
+  useEffect(() => {
+    const intervalId = window.setInterval(refreshStats, 10000);
+    return () => window.clearInterval(intervalId);
   }, []);
 
   useEffect(() => {
@@ -213,72 +318,53 @@ export default function App() {
     }
 
     resetStats();
+    let active = true;
 
-    const client = new Client({
-      brokerURL: wsUrl,
-      reconnectDelay: 2000
-    });
+    const pollLatest = async () => {
+      try {
+        const response = await fetch(`${apiBase}/api/v1/races/${selectedRace.id}/latest`);
+        if (!response.ok) {
+          return;
+        }
 
+        const latest = await response.json();
+        if (active && latest && latest.metrics) {
+          setConnected(true);
+          applyTelemetrySample(latest);
+        }
+      } catch {
+        if (active) {
+          setConnected(false);
+        }
+      }
+    };
+
+    pollLatest();
+    const pollId = window.setInterval(pollLatest, 500);
+
+    const client = new Client({ brokerURL: wsUrl, reconnectDelay: 2000 });
     client.onConnect = () => {
-      setConnected(true);
       client.subscribe(`/topic/races/${selectedRace.raceCode}`, (message) => {
-        const payload = JSON.parse(message.body);
-        const incoming = payload.metrics || {};
-        const timestamps = payload.metricTimestamps || {};
-        setMetrics({
-          batteryVoltageV: incoming.batteryVoltageV,
-          deliveredCurrentA: incoming.deliveredCurrentA,
-          powerW: incoming.powerW,
-          electricalRpm: incoming.electricalRpm,
-          speedKmh: incoming.speedKmh
-        });
-        setMetricTimestamps({
-          batteryVoltageV: timestamps.batteryVoltageV || payload.receivedAt,
-          deliveredCurrentA: timestamps.deliveredCurrentA || payload.receivedAt,
-          powerW: timestamps.powerW || payload.receivedAt,
-          electricalRpm: timestamps.electricalRpm || payload.receivedAt,
-          speedKmh: timestamps.speedKmh || payload.receivedAt
-        });
-        registerSample(incoming);
-        setLastPacketAt(payload.receivedAt || new Date().toISOString());
+        try {
+          const payload = JSON.parse(message.body);
+          if (active) {
+            applyTelemetrySample(payload);
+          }
+        } catch {
+          return;
+        }
       });
     };
-
-    client.onStompError = () => {
-      setConnected(false);
-    };
-
-    client.onWebSocketClose = () => {
-      setConnected(false);
-    };
-
+    client.onStompError = () => active && setConnected(false);
+    client.onWebSocketClose = () => active && setConnected(false);
     client.activate();
 
-    fetch(`${apiBase}/api/v1/races/${selectedRace.id}/latest`)
-      .then((res) => res.json())
-      .then((latest) => {
-        if (latest.metrics) {
-          const ts = latest.metricTimestamps || {};
-          setMetrics(latest.metrics);
-          setMetricTimestamps({
-            batteryVoltageV: ts.batteryVoltageV || latest.receivedAt,
-            deliveredCurrentA: ts.deliveredCurrentA || latest.receivedAt,
-            powerW: ts.powerW || latest.receivedAt,
-            electricalRpm: ts.electricalRpm || latest.receivedAt,
-            speedKmh: ts.speedKmh || latest.receivedAt
-          });
-          registerSample(latest.metrics);
-          setLastPacketAt(latest.receivedAt || null);
-        }
-      })
-      .catch(() => null);
-
     return () => {
+      active = false;
+      window.clearInterval(pollId);
       client.deactivate();
     };
   }, [view, selectedRace?.id, selectedRace?.raceCode]);
-
-  const connectionLabel = useMemo(() => (connected ? 'Conectado' : 'Desconectado'), [connected]);
 
   async function createRace(event) {
     event.preventDefault();
@@ -310,8 +396,7 @@ export default function App() {
       if (!response.ok) {
         throw new Error('Cannot load summary');
       }
-      const data = await response.json();
-      setSummaryData(data);
+      setSummaryData(await response.json());
     } catch {
       setSummaryData(null);
     } finally {
@@ -358,10 +443,7 @@ export default function App() {
       return;
     }
 
-    const response = await fetch(`${apiBase}/api/v1/races/${selectedRace.id}/finish`, {
-      method: 'PATCH'
-    });
-
+    const response = await fetch(`${apiBase}/api/v1/races/${selectedRace.id}/finish`, { method: 'PATCH' });
     if (!response.ok) {
       return;
     }
@@ -390,8 +472,8 @@ export default function App() {
           <section className="race-form-wrap">
             <h2>Crear Carrera</h2>
             <form className="race-form" onSubmit={createRace}>
-              <input value={newRaceCode} onChange={(e) => setNewRaceCode(e.target.value)} placeholder="Codigo" required />
-              <input value={newRaceName} onChange={(e) => setNewRaceName(e.target.value)} placeholder="Nombre" required />
+              <input value={newRaceCode} onChange={(event) => setNewRaceCode(event.target.value)} placeholder="Codigo" required />
+              <input value={newRaceName} onChange={(event) => setNewRaceName(event.target.value)} placeholder="Nombre" required />
               <button type="submit">Crear Carrera</button>
             </form>
           </section>
@@ -428,36 +510,15 @@ export default function App() {
           </section>
 
           <section className="metrics-grid">
-            <MetricCard
-              title="Voltaje Bateria"
-              value={formatMetric(metrics.batteryVoltageV)}
-              unit="V"
-              timestamp={metricTimestamps.batteryVoltageV || lastPacketAt}
-            />
-            <MetricCard
-              title="Corriente Entregada"
-              value={formatMetric(metrics.deliveredCurrentA)}
-              unit="A"
-              timestamp={metricTimestamps.deliveredCurrentA || lastPacketAt}
-            />
-            <MetricCard
-              title="Potencia"
-              value={formatMetric(metrics.powerW)}
-              unit="W"
-              timestamp={metricTimestamps.powerW || lastPacketAt}
-            />
-            <MetricCard
-              title="RPM Electricas"
-              value={formatMetric(metrics.electricalRpm, 0)}
-              unit="rpm"
-              timestamp={metricTimestamps.electricalRpm || lastPacketAt}
-            />
-            <MetricCard
-              title="Velocidad"
-              value={formatMetric(metrics.speedKmh)}
-              unit="km/h"
-              timestamp={metricTimestamps.speedKmh || lastPacketAt}
-            />
+            {trackedMetrics.map((metric) => (
+              <MetricCard
+                key={metric.key}
+                metric={metric}
+                value={metrics[metric.key]}
+                timestamp={metricTimestamps[metric.key] || lastPacketAt}
+                onOpen={() => setSelectedMetricKey(metric.key)}
+              />
+            ))}
           </section>
 
           <section className="meta-row">
@@ -467,7 +528,7 @@ export default function App() {
           <section className="stats-wrap">
             <div className="stats-head">
               <h2>Resumen de Rendimiento</h2>
-              <p>Maximo historico y promedio acumulado (actualiza cada 10 s)</p>
+              <p>Maximo historico y promedio acumulado</p>
             </div>
 
             <div className="stats-grid">
@@ -477,15 +538,11 @@ export default function App() {
                   <dl>
                     <div>
                       <dt>Maximo</dt>
-                      <dd>
-                        {formatMetric(stats[metric.key]?.max, metric.decimals)} {metric.unit}
-                      </dd>
+                      <dd>{formatMetric(stats[metric.key]?.max, metric.decimals)} {metric.unit}</dd>
                     </div>
                     <div>
                       <dt>Promedio</dt>
-                      <dd>
-                        {formatMetric(stats[metric.key]?.average, metric.decimals)} {metric.unit}
-                      </dd>
+                      <dd>{formatMetric(stats[metric.key]?.average, metric.decimals)} {metric.unit}</dd>
                     </div>
                   </dl>
                 </article>
@@ -502,6 +559,12 @@ export default function App() {
         loading={summaryLoading}
         onClose={closeSummary}
         onDownload={downloadCsv}
+      />
+      <MetricGraphModal
+        metric={selectedMetric}
+        samples={selectedMetric ? metricHistory[selectedMetric.key] || [] : []}
+        stats={selectedMetric ? stats[selectedMetric.key] : null}
+        onClose={() => setSelectedMetricKey(null)}
       />
     </main>
   );
