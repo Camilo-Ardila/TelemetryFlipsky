@@ -12,8 +12,8 @@
 
 #define LORA_FREQUENCY 915.0
 
-const uint32_t RX_TIMEOUT_MS = 1000;
-const uint32_t LINK_TIMEOUT_MS = 3000;
+const uint32_t RX_TIMEOUT_MS = 500;
+const uint32_t LINK_TIMEOUT_MS = 2000;
 
 SX1262 radio = new Module(LORA_NSS, LORA_DIO1, LORA_RST, LORA_BUSY);
 

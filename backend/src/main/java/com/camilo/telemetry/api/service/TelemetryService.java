@@ -18,6 +18,7 @@ import org.springframework.stereotype.Service;
 import java.time.Instant;
 import java.time.ZoneOffset;
 import java.time.format.DateTimeFormatter;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -25,6 +26,13 @@ import java.util.Optional;
 
 @Service
 public class TelemetryService {
+
+    private static final List<String> SUMMARY_KEYS = List.of(
+            "deliveredCurrentA",
+            "powerW",
+            "electricalRpm",
+            "speedKmh"
+    );
 
     private final RaceRepository raceRepository;
     private final MongoTemplate mongoTemplate;
@@ -123,6 +131,7 @@ public class TelemetryService {
                 .append("receivedAt", Instant.now())
                 .append("quality", new Document("ok", toLong(payload.get("ok"), "ok") == 1))
                 .append("metrics", metrics)
+            .append("metricTimestamps", buildMetricTimestamps())
                 .append("raw", new Document(payload));
 
         try {
@@ -161,6 +170,127 @@ public class TelemetryService {
         int safeLimit = Math.max(1, Math.min(limit, 2000));
         Query query = new Query().with(Sort.by(Sort.Direction.DESC, "receivedAt")).limit(safeLimit);
         return mongoTemplate.find(query, Document.class, race.getTelemetryCollection());
+    }
+
+    public Document getRaceSummaryByRaceId(String raceId) {
+        Race race = raceRepository.findById(raceId)
+                .orElseThrow(() -> new IllegalArgumentException("Race not found"));
+
+        Query query = new Query().with(Sort.by(Sort.Direction.ASC, "receivedAt"));
+        List<Document> samples = mongoTemplate.find(query, Document.class, race.getTelemetryCollection());
+
+        Document metricsSummary = new Document();
+
+        for (String key : SUMMARY_KEYS) {
+            double sum = 0;
+            int count = 0;
+            Double max = null;
+
+            for (Document sample : samples) {
+                Document sampleMetrics = sample.get("metrics", Document.class);
+                if (sampleMetrics == null) {
+                    continue;
+                }
+
+                Object rawValue = sampleMetrics.get(key);
+                if (!(rawValue instanceof Number number)) {
+                    continue;
+                }
+
+                double value = number.doubleValue();
+                sum += value;
+                count += 1;
+                max = max == null ? value : Math.max(max, value);
+            }
+
+            double average = count > 0 ? (sum / count) : Double.NaN;
+            metricsSummary.append(key, new Document()
+                    .append("max", max)
+                    .append("average", Double.isNaN(average) ? null : average));
+        }
+
+        String startedAt = samples.isEmpty() ? null : getIsoInstant(samples.get(0).get("receivedAt"));
+        String endedAt = samples.isEmpty() ? null : getIsoInstant(samples.get(samples.size() - 1).get("receivedAt"));
+
+        return new Document()
+                .append("raceId", race.getId())
+                .append("raceCode", race.getRaceCode())
+                .append("raceName", race.getName())
+                .append("status", race.getStatus().name())
+                .append("sampleCount", samples.size())
+                .append("startedAt", startedAt)
+                .append("endedAt", endedAt)
+                .append("metrics", metricsSummary);
+    }
+
+    public String getRaceTelemetryCsv(String raceId) {
+        Race race = raceRepository.findById(raceId)
+                .orElseThrow(() -> new IllegalArgumentException("Race not found"));
+
+        Query query = new Query().with(Sort.by(Sort.Direction.ASC, "receivedAt"));
+        List<Document> samples = mongoTemplate.find(query, Document.class, race.getTelemetryCollection());
+
+        StringBuilder csv = new StringBuilder();
+        csv.append("raceId,raceCode,seq,receivedAt,deviceMs,batteryVoltageV,deliveredCurrentA,powerW,electricalRpm,speedKmh,ok");
+        csv.append('\n');
+
+        for (Document sample : samples) {
+            Document metrics = sample.get("metrics", Document.class);
+            Document quality = sample.get("quality", Document.class);
+
+            csv.append(csvValue(sample.get("raceId"))).append(',')
+                    .append(csvValue(sample.get("raceCode"))).append(',')
+                    .append(csvValue(sample.get("seq"))).append(',')
+                    .append(csvValue(getIsoInstant(sample.get("receivedAt")))).append(',')
+                    .append(csvValue(sample.get("deviceMs"))).append(',')
+                    .append(csvValue(metricValue(metrics, "batteryVoltageV"))).append(',')
+                    .append(csvValue(metricValue(metrics, "deliveredCurrentA"))).append(',')
+                    .append(csvValue(metricValue(metrics, "powerW"))).append(',')
+                    .append(csvValue(metricValue(metrics, "electricalRpm"))).append(',')
+                    .append(csvValue(metricValue(metrics, "speedKmh"))).append(',')
+                    .append(csvValue(quality == null ? null : quality.get("ok")))
+                    .append('\n');
+        }
+
+        return csv.toString();
+    }
+
+    private Document buildMetricTimestamps() {
+        Instant now = Instant.now();
+        return new Document(new LinkedHashMap<>(Map.of(
+                "batteryVoltageV", now,
+                "deliveredCurrentA", now,
+                "powerW", now,
+                "electricalRpm", now,
+                "speedKmh", now
+        )));
+    }
+
+    private Object metricValue(Document metrics, String key) {
+        if (metrics == null) {
+            return null;
+        }
+        return metrics.get(key);
+    }
+
+    private String getIsoInstant(Object value) {
+        if (value instanceof Instant instant) {
+            return instant.toString();
+        }
+        if (value == null) {
+            return null;
+        }
+        return String.valueOf(value);
+    }
+
+    private String csvValue(Object value) {
+        if (value == null) {
+            return "";
+        }
+
+        String raw = String.valueOf(value);
+        String escaped = raw.replace("\"", "\"\"");
+        return "\"" + escaped + "\"";
     }
 
     private void validatePayload(Map<String, Object> payload) {

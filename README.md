@@ -22,6 +22,8 @@ Panel de visualización en carrera para telemetría Flipsky usando:
 - RPM eléctricas
 - Velocidad
 
+Cada campo se muestra con timestamp asociado para trazabilidad en tiempo real.
+
 ## Arquitectura de almacenamiento
 
 Se implementó el enfoque solicitado: una colección de telemetría por carrera.
@@ -99,6 +101,14 @@ GET /api/v1/races/{raceId}/latest
 
 GET /api/v1/races/{raceId}/telemetry?limit=300
 
+### Resumen histórico por carrera (máximos y promedios)
+
+GET /api/v1/races/{raceId}/summary
+
+### Exportar telemetría completa CSV
+
+GET /api/v1/races/{raceId}/telemetry.csv
+
 ## Tiempo real (WebSocket)
 
 - Endpoint: ws://localhost:3000/ws
@@ -108,9 +118,15 @@ GET /api/v1/races/{raceId}/telemetry?limit=300
 
 Completado en esta etapa:
 
-- Backend funcional para Sprint 1 (carreras + ingesta + latest/histórico).
+- Backend funcional para Sprint 1 (carreras + ingesta + latest/histórico + summary + CSV).
 - Publicación en WebSocket por carrera.
-- Frontend inicial con cards en vivo de las 5 métricas.
+- Frontend con flujo de historial primero:
+  - Menú de carreras históricas
+  - Modal de resumen por carrera (máximos/promedios)
+  - Descarga CSV por carrera
+  - Crear carrera -> navega al panel en vivo
+  - Botón Finalizar Carrera dentro del panel en vivo
+- Cards en vivo de las 5 métricas con timestamp por campo.
 - Contenerización completa de backend, frontend y MongoDB.
 
 Pendiente en siguiente etapa:
@@ -118,3 +134,42 @@ Pendiente en siguiente etapa:
 - Adaptador serial -> HTTP para conectar Receiver.ino en tiempo real.
 - Gráficas temporales (1, 5, 15 min).
 - Endurecimiento de errores y pruebas de carga.
+
+## Ingestor serial -> API (rápido para Windows)
+
+Se agregó un puente en host para leer el JSON del receptor por COM y enviarlo al backend.
+
+- Script: ingestor/serial_to_api.py
+- Dependencias: ingestor/requirements.txt
+
+Flujo:
+
+1. Receiver.ino imprime líneas por serial (incluyendo JSON de telemetría).
+2. El script detecta el bloque JSON, valida que t=vesc y lo reenvía al backend.
+3. El backend inserta en Mongo y publica por WebSocket al frontend.
+
+Preparación:
+
+```powershell
+cd ingestor
+python -m pip install -r requirements.txt
+```
+
+Ejecución:
+
+```powershell
+python serial_to_api.py --port COM5 --race-code RACE-001 --backend-url http://localhost:8080
+```
+
+Opciones útiles:
+
+- --baudrate 115200
+- --gateway-id receiver-heltec-1
+- --read-timeout 1.0
+- --post-timeout 3.0
+- --reconnect-delay 2.0
+
+Nota:
+
+- Antes de correr el ingestor, crea la carrera con POST /api/v1/races.
+- Si tu backend está detrás del frontend (nginx en 3000), usa backend-url http://localhost:8080 para ingesta directa.

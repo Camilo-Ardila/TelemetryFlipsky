@@ -6,7 +6,9 @@ import com.camilo.telemetry.api.model.Race;
 import com.camilo.telemetry.api.service.TelemetryService;
 import jakarta.validation.Valid;
 import org.bson.Document;
+import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
+import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PatchMapping;
@@ -54,5 +56,21 @@ public class RaceController {
     @GetMapping("/{raceId}/telemetry")
     public List<Document> history(@PathVariable String raceId, @RequestParam(defaultValue = "300") int limit) {
         return telemetryService.getHistoryByRaceId(raceId, limit);
+    }
+
+    @GetMapping("/{raceId}/summary")
+    public Document summary(@PathVariable String raceId) {
+        return telemetryService.getRaceSummaryByRaceId(raceId);
+    }
+
+    @GetMapping("/{raceId}/telemetry.csv")
+    public ResponseEntity<String> telemetryCsv(@PathVariable String raceId) {
+        String csv = telemetryService.getRaceTelemetryCsv(raceId);
+        String filename = "race_" + raceId + "_telemetry.csv";
+
+        return ResponseEntity.ok()
+                .contentType(MediaType.parseMediaType("text/csv"))
+                .header(HttpHeaders.CONTENT_DISPOSITION, "attachment; filename=\"" + filename + "\"")
+                .body(csv);
     }
 }
