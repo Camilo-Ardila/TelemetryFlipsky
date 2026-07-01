@@ -1,0 +1,15 @@
+server:
+  port: 8080
+
+spring:
+  application:
+    name: telemetry-backend
+  data:
+    mongodb:
+      uri: ${MONGODB_URI:mongodb://mongodb:27017/telemetry_flipsky}
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info
